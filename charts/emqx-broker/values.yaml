@@ -95,6 +95,48 @@ monitoring:
   probeUsername: ""
   probePassword: ""
 
+# Daily export of the EMQX internal database (MQTT users, ACLs, API keys,
+# dashboard users, banned clients, retained messages) to a GCS bucket outside the
+# broker's region, so a region outage does not lose it (project BROKEBACKUP, RB-02).
+#
+# The job runs `emqx ctl data export` in a core pod through `kubectl exec`, copies
+# the archive out, deletes it from the pod and uploads it to
+#   gs://<bucket>/<prefix>/YYYY/MM/DD/emqx-export-<timestamp>.tar.gz
+# (UTC date). `prefix` defaults to the release name: one folder per broker.
+#
+# Access: the chart creates the Kubernetes service account `<fullname>-backup`
+# (Workload Identity, annotated with `gcpServiceAccount`, which must be allowed to
+# create objects in `bucket`) and a Role limited to `pods` get/list and
+# `pods/exec` in the release namespace. Kubernetes RBAC cannot narrow exec to
+# this release's pods, so the job can exec into any pod of the namespace.
+#
+# The archive holds password hashes and API key secrets: restrict read access to
+# the bucket accordingly.
+backup:
+  enabled: false
+  schedule: "17 2 * * *"
+  timeZone: "Etc/UTC"
+  bucket: ""
+  # Defaults to the release name when empty.
+  prefix: ""
+  gcpServiceAccount: ""
+  # Official Google image with gcloud, kubectl and bash.
+  image: google/cloud-sdk:590.0.1
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  # Alert when no backup succeeded for `maxAgeHours` (kube-state-metrics metric
+  # kube_cronjob_status_last_successful_time). Extra labels let the Prometheus
+  # ruleSelector pick the rule up.
+  prometheusRule:
+    enabled: false
+    maxAgeHours: 48
+    labels: {}
+
 # This block is for setting up the ingress for more information can be found here: https://kubernetes.io/docs/concepts/services-networking/ingress/
 # ingress:
 #   enabled: false

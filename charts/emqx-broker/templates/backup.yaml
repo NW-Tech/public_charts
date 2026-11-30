@@ -1,0 +1,165 @@
+{{- if .Values.backup.enabled }}
+{{- $fullname := include "emqx-broker.fullname" . }}
+{{- $prefix := .Values.backup.prefix | default .Release.Name | trimSuffix "/" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ required "backup.gcpServiceAccount is required when backup is enabled" .Values.backup.gcpServiceAccount }}
+---
+# Only what `kubectl exec` into a core pod needs. RBAC cannot select pods by
+# label, so this covers every pod of the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    # get: kubectl >= 1.30 opens exec sessions over WebSocket (GET).
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-backup
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-backup
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+    app: {{ $fullname }}-backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  {{- with .Values.backup.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: {{ $fullname }}-backup
+        spec:
+          serviceAccountName: {{ $fullname }}-backup
+          restartPolicy: Never
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+          containers:
+            - name: backup
+              image: {{ .Values.backup.image }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                - name: FULLNAME
+                  value: {{ $fullname }}
+                - name: DESTINATION
+                  value: gs://{{ required "backup.bucket is required when backup is enabled" .Values.backup.bucket }}/{{ $prefix }}
+                - name: HOME
+                  value: /work
+                - name: CLOUDSDK_CONFIG
+                  value: /work/gcloud
+              {{- with .Values.backup.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  dir=/opt/emqx/data/backup
+                  # Any running core pod: the internal database is replicated on all of them.
+                  pod=$(kubectl get pods -l "apps.emqx.io/instance=$FULLNAME,apps.emqx.io/db-role=core" \
+                    --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+                  [ -n "$pod" ] || { echo "no running core pod for $FULLNAME" >&2; exit 1; }
+
+                  out=$(kubectl exec "$pod" -- emqx ctl data export)
+                  echo "$out"
+                  file=$(grep -o 'emqx-export-[0-9A-Za-z._-]*\.tar\.gz' <<<"$out" | tail -1 || true)
+                  [ -n "$file" ] || { echo "export file name not found in the output above" >&2; exit 1; }
+                  # Never leave exports piling up on the broker volume, even on failure.
+                  trap 'kubectl exec "$pod" -- rm -f "$dir/$file" || true' EXIT
+
+                  # Keep the original file name: the import checks it.
+                  kubectl exec "$pod" -- cat "$dir/$file" > "/work/$file"
+                  remote=$(kubectl exec "$pod" -- sha256sum "$dir/$file" | cut -d' ' -f1)
+                  sum=$(sha256sum "/work/$file" | cut -d' ' -f1)
+                  [ "$remote" = "$sum" ] || { echo "checksum mismatch: pod $remote, local $sum" >&2; exit 1; }
+                  gzip -t "/work/$file"
+
+                  dest="$DESTINATION/$(date -u +%Y/%m/%d)/$file"
+                  gcloud storage cp "/work/$file" "$dest"
+                  echo "uploaded $dest ($(stat -c %s "/work/$file") bytes, sha256 $sum, from $pod)"
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 256Mi
+{{- if .Values.backup.prometheusRule.enabled }}
+{{- $sel := printf "namespace=\"%s\", cronjob=\"%s-backup\"" .Release.Namespace $fullname }}
+{{- $maxAge := int .Values.backup.prometheusRule.maxAgeHours }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+    {{- with .Values.backup.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $fullname }}-backup.rules
+      rules:
+        - alert: EMQXBackupTooOld
+          expr: time() - max(kube_cronjob_status_last_successful_time{ {{- $sel -}} }) > {{ mul $maxAge 3600 }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful EMQX backup of {{ $fullname }} for {{ $maxAge }} h"
+            description: "CronJob {{ .Release.Namespace }}/{{ $fullname }}-backup has not succeeded for more than {{ $maxAge }} h: check its last jobs (kubectl -n {{ .Release.Namespace }} get jobs -l app={{ $fullname }}-backup)."
+        - alert: EMQXBackupNeverSucceeded
+          expr: max(kube_cronjob_info{ {{- $sel -}} }) unless max(kube_cronjob_status_last_successful_time{ {{- $sel -}} })
+          for: {{ $maxAge }}h
+          labels:
+            severity: warning
+          annotations:
+            summary: "EMQX backup of {{ $fullname }} never succeeded"
+            description: "CronJob {{ .Release.Namespace }}/{{ $fullname }}-backup exists for {{ $maxAge }} h without a single successful run."
+{{- end }}
+{{- end }}

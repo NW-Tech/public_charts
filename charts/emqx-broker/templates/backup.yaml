@@ -83,8 +83,10 @@ spec:
               env:
                 - name: FULLNAME
                   value: {{ $fullname }}
-                - name: DESTINATION
-                  value: gs://{{ required "backup.bucket is required when backup is enabled" .Values.backup.bucket }}/{{ $prefix }}
+                - name: BUCKET
+                  value: gs://{{ required "backup.bucket is required when backup is enabled" .Values.backup.bucket }}
+                - name: PREFIX
+                  value: {{ $prefix }}
                 - name: HOME
                   value: /work
                 - name: CLOUDSDK_CONFIG
@@ -121,9 +123,22 @@ spec:
                   [ "$remote" = "$sum" ] || { echo "checksum mismatch: pod $remote, local $sum" >&2; exit 1; }
                   gzip -t "/work/$file"
 
-                  dest="$DESTINATION/$(date -u +%Y/%m/%d)/$file"
-                  gcloud storage cp "/work/$file" "$dest"
-                  echo "uploaded $dest ($(stat -c %s "/work/$file") bytes, sha256 $sum, from $pod)"
+                  # Retention tiers, one top-level folder each (the bucket's lifecycle
+                  # rules match on it): every run is a daily backup, the run of the 1st
+                  # of the month also a monthly one, and of the 1st of a quarter also a
+                  # quarterly one. Uploads only, no read in the bucket (write-only SA).
+                  read -r year month day <<<"$(date -u '+%Y %m %d')"
+                  dests=("$BUCKET/daily/$PREFIX/$year/$month/$day/$file")
+                  if [ "$day" = 01 ]; then
+                    dests+=("$BUCKET/monthly/$PREFIX/$year/$month/$file")
+                    case $month in 01|04|07|10)
+                      dests+=("$BUCKET/quarterly/$PREFIX/$year-Q$(( (10#$month - 1) / 3 + 1 ))/$file") ;;
+                    esac
+                  fi
+                  for dest in "${dests[@]}"; do
+                    gcloud storage cp "/work/$file" "$dest"
+                    echo "uploaded $dest ($(stat -c %s "/work/$file") bytes, sha256 $sum, from $pod)"
+                  done
           volumes:
             - name: work
               emptyDir:

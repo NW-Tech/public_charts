@@ -100,9 +100,14 @@ monitoring:
 # broker's region, so a region outage does not lose it (project BROKEBACKUP, RB-02).
 #
 # The job runs `emqx ctl data export` in a core pod through `kubectl exec`, copies
-# the archive out, deletes it from the pod and uploads it to
-#   gs://<bucket>/<prefix>/YYYY/MM/DD/emqx-export-<timestamp>.tar.gz
-# (UTC date). `prefix` defaults to the release name: one folder per broker.
+# the archive out, deletes it from the pod and uploads it, by UTC date, to
+#   gs://<bucket>/daily/<prefix>/YYYY/MM/DD/emqx-export-<timestamp>.tar.gz   every run
+#   gs://<bucket>/monthly/<prefix>/YYYY/MM/emqx-export-<timestamp>.tar.gz    on the 1st
+#   gs://<bucket>/quarterly/<prefix>/YYYY-Qn/emqx-export-<timestamp>.tar.gz  on Jan/Apr/Jul/Oct 1st
+# `prefix` defaults to the release name: one folder per broker in each tier. How
+# long each tier is kept is up to the bucket's lifecycle rules (NW backup policy:
+# daily 30 days, monthly 3 months, quarterly 1 year). The tiers rely on the run
+# of the 1st: keep the schedule daily.
 #
 # Access: the chart creates the Kubernetes service account `<fullname>-backup`
 # (Workload Identity, annotated with `gcpServiceAccount`, which must be allowed to

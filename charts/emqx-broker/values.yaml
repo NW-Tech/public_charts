@@ -95,6 +95,59 @@ monitoring:
   probeUsername: ""
   probePassword: ""
 
+# Daily export of the EMQX internal database (MQTT users, ACLs, API keys,
+# dashboard users, banned clients, retained messages) to a GCS bucket outside the
+# broker's region, so a region outage does not lose it (project BROKEBACKUP, RB-02).
+#
+# The job calls this broker's REST API (`<fullname>-dashboard:18083`): it exports
+# the data on one node, downloads the archive, deletes it from the node and
+# uploads it, by UTC date, to
+#   gs://<bucket>/daily/<prefix>/YYYY/MM/DD/emqx-export-<timestamp>.tar.gz   every run
+#   gs://<bucket>/monthly/<prefix>/YYYY/MM/emqx-export-<timestamp>.tar.gz    on the 1st
+#   gs://<bucket>/quarterly/<prefix>/YYYY-Qn/emqx-export-<timestamp>.tar.gz  on Jan/Apr/Jul/Oct 1st
+# `prefix` defaults to the release name: one folder per broker in each tier. How
+# long each tier is kept is up to the bucket's lifecycle rules (NW backup policy:
+# daily 30 days, monthly 3 months, quarterly 1 year). The tiers rely on the run
+# of the 1st: keep the schedule daily. The schedule is in UTC, like the tier dates.
+#
+# Access:
+# - EMQX: the same API key as the exporter (`monitoring.dashboardApiKey` /
+#   `dashboardApiSecret`, required even if monitoring is disabled), copied into
+#   the Secret `<fullname>-backup-secret`. It reaches this broker only.
+# - GCS: the Kubernetes service account `<fullname>-backup`, mapped by Workload
+#   Identity to `gcpServiceAccount`, which only needs to create objects in
+#   `bucket`. No Kubernetes RBAC: the pod gets no Kubernetes API token.
+#
+# The archive holds password hashes and API key secrets: restrict read access to
+# the bucket accordingly.
+backup:
+  enabled: false
+  schedule: "17 2 * * *"
+  bucket: ""
+  # Defaults to the release name when empty.
+  prefix: ""
+  gcpServiceAccount: ""
+  # Official Google Cloud CLI image from Google's registry (no Docker Hub rate
+  # limit). The slim variant ships gcloud, curl, python3 and bash. The job also
+  # uses the chart's imagePullSecrets, nodeSelector and tolerations.
+  image:
+    repository: gcr.io/google.com/cloudsdktool/google-cloud-cli
+    tag: 590.0.1-slim
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  # Alert when no backup succeeded for `maxAgeHours` (kube-state-metrics metric
+  # kube_cronjob_status_last_successful_time). Extra labels let the Prometheus
+  # ruleSelector pick the rule up.
+  prometheusRule:
+    enabled: false
+    maxAgeHours: 48
+    labels: {}
+
 # This block is for setting up the ingress for more information can be found here: https://kubernetes.io/docs/concepts/services-networking/ingress/
 # ingress:
 #   enabled: false

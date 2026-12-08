@@ -1,0 +1,196 @@
+{{- if .Values.backup.enabled }}
+{{- $fullname := include "emqx-broker.fullname" . }}
+{{- $prefix := .Values.backup.prefix | default .Release.Name | trimSuffix "/" }}
+# The exporter's API key (monitoring.dashboardApiKey): it reaches this broker
+# only, unlike `pods/exec`, which RBAC cannot narrow below the namespace.
+apiVersion: v1
+kind: Secret
+type: Opaque
+metadata:
+  name: {{ $fullname }}-backup-secret
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+stringData:
+  API_KEY: {{ required "monitoring.dashboardApiKey is required when backup is enabled" .Values.monitoring.dashboardApiKey | quote }}
+  API_SECRET: {{ required "monitoring.dashboardApiSecret is required when backup is enabled" .Values.monitoring.dashboardApiSecret | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ required "backup.gcpServiceAccount is required when backup is enabled" .Values.backup.gcpServiceAccount }}
+# Only used for Workload Identity: the job never calls the Kubernetes API.
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+    app: {{ $fullname }}-backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  # Fixed: the retention tiers below are picked from the UTC date of the run.
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: {{ $fullname }}-backup
+        spec:
+          serviceAccountName: {{ $fullname }}-backup
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+          containers:
+            - name: backup
+              image: "{{ .Values.backup.image.repository }}:{{ .Values.backup.image.tag }}"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              envFrom:
+                - secretRef:
+                    name: {{ $fullname }}-backup-secret
+              env:
+                - name: API
+                  value: http://{{ $fullname }}-dashboard:18083/api/v5
+                - name: BUCKET
+                  value: gs://{{ required "backup.bucket is required when backup is enabled" .Values.backup.bucket }}
+                - name: PREFIX
+                  value: {{ $prefix }}
+                - name: HOME
+                  value: /work
+                - name: CLOUDSDK_CONFIG
+                  value: /work/gcloud
+              {{- with .Values.backup.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  api() { curl -sS --fail-with-body --max-time 300 -u "$API_KEY:$API_SECRET" "$@"; }
+
+                  # Exports from an earlier day are leftovers of a run that died before
+                  # its cleanup: remove them so they never pile up on the broker volume.
+                  # Today's files are left alone (e.g. a manual export in progress).
+                  stale=$(api -G "$API/data/files" --data-urlencode limit=1000 | python3 -c '
+                  import json, re, sys, time
+                  today = time.strftime("%Y-%m-%d", time.gmtime())
+                  for f in json.load(sys.stdin)["data"]:
+                      m = re.match(r"emqx-export-(\d{4}-\d{2}-\d{2})-", f["filename"])
+                      if m and m.group(1) < today:
+                          print(f["node"], f["filename"])
+                  ') || { echo "warning: could not list leftover exports" >&2; stale=""; }
+                  while read -r node name; do
+                    [ -n "$name" ] || continue
+                    echo "removing leftover export $name from $node"
+                    api -X DELETE -G "$API/data/files/$name" --data-urlencode "node=$node" || true
+                  done <<<"$stale"
+
+                  # The service only routes to ready core pods; the export runs on one of
+                  # them and the response names it.
+                  resp=$(api -X POST -H 'Content-Type: application/json' -d '{}' "$API/data/export")
+                  echo "$resp"
+                  read -r node file size < <(python3 -c '
+                  import json, sys
+                  d = json.load(sys.stdin)
+                  print(d["node"], d["filename"], d.get("size", ""))' <<<"$resp" || true)
+                  [ -n "${file:-}" ] && [ -n "${node:-}" ] || { echo "no file name or node in the export response above" >&2; exit 1; }
+                  trap 'api -X DELETE -G "$API/data/files/$file" --data-urlencode "node=$node" >/dev/null || true' EXIT
+
+                  # Keep the original file name: the import checks it.
+                  api -G "$API/data/files/$file" --data-urlencode "node=$node" -o "/work/$file"
+                  got=$(stat -c %s "/work/$file")
+                  [ -z "$size" ] || [ "$size" = "$got" ] || { echo "size mismatch: node $size, downloaded $got" >&2; exit 1; }
+                  gzip -t "/work/$file"
+                  sum=$(sha256sum "/work/$file" | cut -d' ' -f1)
+
+                  # Retention tiers, one top-level folder each (the bucket's lifecycle
+                  # rules match on it): every run is a daily backup, the run of the 1st
+                  # of the month also a monthly one, and of the 1st of a quarter also a
+                  # quarterly one. Uploads only, no read in the bucket (write-only SA).
+                  read -r year month day <<<"$(date -u '+%Y %m %d')"
+                  dests=("$BUCKET/daily/$PREFIX/$year/$month/$day/$file")
+                  if [ "$day" = 01 ]; then
+                    dests+=("$BUCKET/monthly/$PREFIX/$year/$month/$file")
+                    case $month in 01|04|07|10)
+                      dests+=("$BUCKET/quarterly/$PREFIX/$year-Q$(( (10#$month - 1) / 3 + 1 ))/$file") ;;
+                    esac
+                  fi
+                  for dest in "${dests[@]}"; do
+                    gcloud storage cp "/work/$file" "$dest"
+                    echo "uploaded $dest ($got bytes, sha256 $sum, exported on $node)"
+                  done
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 256Mi
+{{- if .Values.backup.prometheusRule.enabled }}
+{{- $sel := printf "namespace=\"%s\", cronjob=\"%s-backup\"" .Release.Namespace $fullname }}
+{{- $maxAge := int .Values.backup.prometheusRule.maxAgeHours }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}-backup
+  labels:
+    {{- include "emqx-broker.labels" . | nindent 4 }}
+    {{- with .Values.backup.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $fullname }}-backup.rules
+      rules:
+        # `by (namespace, cronjob)` keeps the labels Alertmanager routes on.
+        - alert: EMQXBackupTooOld
+          expr: time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{ {{- $sel -}} }) > {{ mul $maxAge 3600 }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful EMQX backup of {{ $fullname }} for {{ $maxAge }} h"
+            description: "CronJob {{ .Release.Namespace }}/{{ $fullname }}-backup has not succeeded for more than {{ $maxAge }} h: check its last jobs (kubectl -n {{ .Release.Namespace }} get jobs -l app={{ $fullname }}-backup)."
+        - alert: EMQXBackupNeverSucceeded
+          expr: max by (namespace, cronjob) (kube_cronjob_info{ {{- $sel -}} }) unless max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{ {{- $sel -}} })
+          for: {{ $maxAge }}h
+          labels:
+            severity: warning
+          annotations:
+            summary: "EMQX backup of {{ $fullname }} never succeeded"
+            description: "CronJob {{ .Release.Namespace }}/{{ $fullname }}-backup exists for {{ $maxAge }} h without a single successful run."
+{{- end }}
+{{- end }}

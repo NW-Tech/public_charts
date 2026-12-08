@@ -1115,6 +1115,16 @@ entries:
   emqx-broker:
   - apiVersion: v2
     appVersion: 1.16.0
+    created: "2026-12-08T11:19:09.566336096Z"
+    description: A Helm chart for Kubernetes
+    digest: 992de95787c75549ad12572cbb1da7f720dca7a250985506dbf8b0869f9542eb
+    name: emqx-broker
+    type: application
+    urls:
+    - emqx-broker-0.2.0.tgz
+    version: 0.2.0
+  - apiVersion: v2
+    appVersion: 1.16.0
     created: "2026-11-18T08:47:58.794922242Z"
     description: A Helm chart for Kubernetes
     digest: 099a0d224dc1a391e704fa98a595391e1ee5522aaf0eba7ec76718a7009e38cd
@@ -2659,4 +2669,4 @@ entries:
     urls:
     - python-app-0.1.0.tgz
     version: 0.1.0
-generated: "2026-11-18T08:47:58.795589016Z"
+generated: "2026-12-08T11:19:09.566477289Z"

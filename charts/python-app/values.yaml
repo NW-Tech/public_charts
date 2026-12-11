@@ -124,6 +124,9 @@ replicaCount: 1
 
 serviceAccount:
   create: false
+  # Set to false to stop mounting the service account token in the app and migration pods
+  # when the app doesn't call the Kubernetes API. true leaves it to the service account.
+  automount: true
 
 image:
   repository: # from_cd

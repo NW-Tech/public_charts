@@ -22,12 +22,19 @@ spec:
         app.kubernetes.io/component: migrations
     spec:
       restartPolicy: {{ .Values.migrations.restartPolicy }}
+      {{- if not .Values.serviceAccount.automount }}
+      automountServiceAccountToken: false
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
       initContainers:
         - name: wait-for-db
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           image: {{ .Values.migrations.waitForDatabase.image }}
           command:
             - sh
@@ -51,6 +58,8 @@ spec:
             {{- toYaml .Values.migrations.waitForDatabase.resources | nindent 12 }}
       containers:
         - name: alembic-migrations
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: {{ toYaml .Values.migrations.command | nindent 12 }}
@@ -69,6 +78,14 @@ spec:
             {{- end }}
           resources:
             {{- toYaml .Values.migrations.resources | nindent 12 }}
+          {{- with .Values.volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.migrations.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

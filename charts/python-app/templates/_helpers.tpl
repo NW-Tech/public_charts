@@ -183,6 +183,9 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 serviceAccountName: {{ include "app.serviceAccountName" . }}
+{{- if not .Values.serviceAccount.automount }}
+automountServiceAccountToken: false
+{{- end }}
 securityContext:
   {{- toYaml .Values.podSecurityContext | nindent 2 }}
 {{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}

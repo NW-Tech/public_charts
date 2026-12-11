@@ -7,9 +7,17 @@ metadata:
   annotations:
     "helm.sh/hook": test
 spec:
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
   containers:
     - name: wget
+      {{- $securityContext := deepCopy .Values.securityContext }}
+      {{- if not (or (hasKey $securityContext "runAsUser") (hasKey .Values.podSecurityContext "runAsUser")) }}
+      {{- $_ := set $securityContext "runAsUser" 65534 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $securityContext | nindent 8 }}
       image: busybox
       command: ['wget']
-      args: ['{{ include "app.fullname" . }}:{{ .Values.service.port }}']
+      args: ['-q', '-O', '/dev/null', '{{ include "app.fullname" . }}:{{ .Values.service.port }}']
   restartPolicy: Never

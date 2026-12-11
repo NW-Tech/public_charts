@@ -87,16 +87,26 @@ spec:
             {{- toYaml .Values.readinessProbe | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+          {{- $fileSecrets := and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+          {{- if or $fileSecrets .Values.volumeMounts }}
           volumeMounts:
+            {{- if $fileSecrets }}
             {{- range $name, $spec := .Values.fileSecrets.data }}
             - name: file-secret-{{ $name }}
               mountPath: {{ $spec.mountPath }}
               readOnly: true
             {{- end }}
+            {{- end }}
+            {{- with .Values.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
-      {{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+      {{- if or (and .Values.fileSecrets.enabled .Values.fileSecrets.data) .Values.volumes }}
       volumes:
+        {{- with .Values.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
         {{- range $name, $spec := .Values.fileSecrets.data }}
         - name: file-secret-{{ $name }}
           secret:
@@ -105,6 +115,7 @@ spec:
             items:
               - key: {{ $spec.filename }}
                 path: {{ $spec.filename }}
+        {{- end }}
         {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}

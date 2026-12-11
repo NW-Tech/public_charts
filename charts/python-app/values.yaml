@@ -219,6 +219,11 @@ fileSecrets:
   enabled: false
   data: {}
 
+# Extra pod volumes and their mounts in the app and migration containers, e.g. an
+# emptyDir on /tmp when readOnlyRootFilesystem is set.
+volumes: []
+volumeMounts: []
+
 podAnnotations: {}
 
 podSecurityContext:

@@ -183,6 +183,9 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 serviceAccountName: {{ include "app.serviceAccountName" . }}
+{{- if not .Values.hostUsers }}
+hostUsers: false
+{{- end }}
 {{- if not .Values.serviceAccount.automount }}
 automountServiceAccountToken: false
 {{- end }}

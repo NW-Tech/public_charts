@@ -22,6 +22,9 @@ spec:
         app.kubernetes.io/component: migrations
     spec:
       restartPolicy: {{ .Values.migrations.restartPolicy }}
+      {{- if not .Values.hostUsers }}
+      hostUsers: false
+      {{- end }}
       {{- if not .Values.serviceAccount.automount }}
       automountServiceAccountToken: false
       {{- end }}

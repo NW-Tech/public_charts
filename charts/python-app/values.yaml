@@ -267,6 +267,10 @@ volumeMounts: []
 
 podAnnotations: {}
 
+# false runs the app, worker and migration pods in a user namespace: their uids map to
+# unprivileged node uids. Needs Kubernetes 1.33+, Linux 6.3+ and containerd 2.0+ nodes.
+hostUsers: true
+
 podSecurityContext:
   {}
   # fsGroup: 2000

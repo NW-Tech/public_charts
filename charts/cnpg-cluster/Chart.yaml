@@ -38,4 +38,4 @@ sources:
 type: application
 annotations:
   nw/upstream-chart-version: 0.9.0
-version: 0.4.0
+version: 0.9.0

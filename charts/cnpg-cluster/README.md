@@ -1,6 +1,6 @@
 # cluster
 
-![Version: 0.4.0](https://img.shields.io/badge/Version-0.4.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square)
+![Version: 0.9.0](https://img.shields.io/badge/Version-0.9.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square)
 
 > **Warning**
 > ### This chart is under active development.
@@ -70,6 +70,9 @@ Getting Started
 This chart is the upstream [cloudnative-pg/charts `cluster`](https://github.com/cloudnative-pg/charts/tree/main/charts/cluster)
 chart (currently based on **0.9.0**, see the `nw/upstream-chart-version` annotation) with a few
 additions that upstream does not provide yet. Everything else behaves exactly like upstream.
+
+The chart `version` follows the upstream release it is based on (0.9.0 is upstream 0.9.0 plus the NW
+changes below). When rebasing, set `version` and `nw/upstream-chart-version` to the new upstream version.
 
 | Value | Purpose | Upstream status |
 |---|---|---|

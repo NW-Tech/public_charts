@@ -78,6 +78,9 @@ This chart is the upstream [cloudnative-pg/charts `cluster`](https://github.com/
 chart (currently based on **0.9.0**, see the `nw/upstream-chart-version` annotation) with a few
 additions that upstream does not provide yet. Everything else behaves exactly like upstream.
 
+The chart `version` follows the upstream release it is based on (0.9.0 is upstream 0.9.0 plus the NW
+changes below). When rebasing, set `version` and `nw/upstream-chart-version` to the new upstream version.
+
 | Value | Purpose | Upstream status |
 |---|---|---|
 | `poolers[].serviceTemplate` | Passed as-is to `Pooler.spec.serviceTemplate`, e.g. an internal LoadBalancer with a fixed IP | Open PR [#898](https://github.com/cloudnative-pg/charts/pull/898) |

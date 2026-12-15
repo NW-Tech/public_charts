@@ -183,11 +183,23 @@ imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 serviceAccountName: {{ include "app.serviceAccountName" . }}
+{{- if not .Values.hostUsers }}
+hostUsers: false
+{{- end }}
+{{- if not .Values.serviceAccount.automount }}
+automountServiceAccountToken: false
+{{- end }}
 securityContext:
   {{- toYaml .Values.podSecurityContext | nindent 2 }}
-{{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+{{- $fileSecrets := and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+{{- if or $fileSecrets .Values.volumes }}
 volumes:
+  {{- with .Values.volumes }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- if $fileSecrets }}
   {{- include "app.fileSecretsVolumes" . | trim | nindent 2 }}
+  {{- end }}
 {{- end }}
 {{- with .Values.nodeSelector }}
 nodeSelector:
@@ -216,9 +228,15 @@ envFrom:
 ports:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- if and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+{{- $fileSecrets := and .Values.fileSecrets.enabled .Values.fileSecrets.data }}
+{{- if or $fileSecrets .Values.volumeMounts }}
 volumeMounts:
+  {{- if $fileSecrets }}
   {{- include "app.fileSecretsVolumeMounts" . | trim | nindent 2 }}
+  {{- end }}
+  {{- with .Values.volumeMounts }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
 {{- end }}
 {{- end }}
 
